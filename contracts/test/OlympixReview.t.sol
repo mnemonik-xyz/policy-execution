@@ -203,6 +203,7 @@ contract OlympixReviewTest {
 
         escrow.closeTo(id, fallbackAddr);
         require(escrow.order(id).state == InvoiceEscrow.State.Closed, "closed");
+        require(escrow.remaining(id) == 0, "remaining zero after close");
         require(token.balanceOf(fallbackAddr) == 3000 && escrow.totalReserved() == 0, "recovered to fallback");
 
         vm.expectRevert(abi.encodeWithSelector(InvoiceEscrow.InvalidState.selector, id, InvoiceEscrow.State.Closed));
@@ -291,18 +292,22 @@ contract OlympixReviewTest {
         solver.settle(hex"abcd", journal);
     }
 
-    // ------------------------------------------------------------------ F-05 (open): vault self payment
+    // ------------------------------------------------------------------ F-05 (fixed): vault self payment rejected
 
-    function test_F05_vaultAcceptsAProvenPaymentToItselfAndBurnsBudget() public {
+    function test_F05_vaultRejectsItselfAsRecipient() public {
         (PolicyExecutionVault vault, TestToken token, JournalVerifier verifier) = newVault();
         vm.prank(CUSTOMER);
         vault.setPolicy(POLICY);
         vm.warp(2000);
         bytes memory journal = abi.encode(vaultAuthorization(vault, token, address(vault)));
         verifier.approve(journal);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                PolicyExecutionVault.InvalidPayment.selector, bytes32(uint256(1)), address(vault), uint64(100)
+            )
+        );
         vault.pay(hex"abcd", journal);
-        require(vault.totalSpent() == 100, "budget consumed");
-        require(token.balanceOf(address(vault)) == 1000, "no tokens left the vault");
+        require(vault.totalSpent() == 0 && !vault.consumed(bytes32(uint256(1))), "budget untouched");
     }
 
     function test_F05_taskEscrowRejectsItselfAsRecipient() public {
@@ -317,17 +322,15 @@ contract OlympixReviewTest {
         escrow.offer(bytes32(uint256(1)), address(escrow), POLICY, 1, 100, 1200, 2000);
     }
 
-    // ------------------------------------------------------------------ F-06 (accepted): constructor error reuse
+    // ------------------------------------------------------------------ F-06 (fixed): dedicated constructor config error
 
-    function test_F06_verifierConstructorRejectsZeroConfigWithVerificationFailed() public {
+    function test_F06_verifierConstructorRejectsZeroConfigWithInvalidConfiguration() public {
         vm.expectRevert(
-            abi.encodeWithSelector(ReceiptClaimVerifier.VerificationFailed.selector, bytes32(0), bytes32(uint256(7)))
+            abi.encodeWithSelector(ReceiptClaimVerifier.InvalidConfiguration.selector, address(0), bytes32(uint256(7)))
         );
         new ReceiptClaimVerifier(address(0), bytes32(uint256(7)));
         vm.expectRevert(
-            abi.encodeWithSelector(
-                ReceiptClaimVerifier.VerificationFailed.selector, bytes32(uint256(uint160(address(0xBEEF)))), bytes32(0)
-            )
+            abi.encodeWithSelector(ReceiptClaimVerifier.InvalidConfiguration.selector, address(0xBEEF), bytes32(0))
         );
         new ReceiptClaimVerifier(address(0xBEEF), bytes32(0));
     }

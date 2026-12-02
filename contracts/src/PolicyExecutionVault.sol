@@ -144,8 +144,8 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
             revert InvalidDomain(a.chainId, a.vault, a.token);
         }
         if (
-            a.recipient == address(0) || a.amount == 0 || a.amount > hardMaxPayment || a.taskId == bytes32(0)
-                || a.deliverableHash == bytes32(0) || a.evidenceHash == bytes32(0)
+            a.recipient == address(0) || a.recipient == address(this) || a.amount == 0 || a.amount > hardMaxPayment
+                || a.taskId == bytes32(0) || a.deliverableHash == bytes32(0) || a.evidenceHash == bytes32(0)
         ) {
             revert InvalidPayment(a.taskId, a.recipient, a.amount);
         }

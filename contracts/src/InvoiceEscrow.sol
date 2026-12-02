@@ -140,6 +140,7 @@ contract InvoiceEscrow is ReentrancyGuard {
 
     function remaining(bytes32 orderId) external view returns (uint64) {
         Order storage o = orders[orderId];
+        if (o.state == State.Closed) return 0;
         return o.maxTotal - o.spent;
     }
 

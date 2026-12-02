@@ -79,15 +79,11 @@ contract ReceiptClaimVerifierTest {
     function testZeroProverRejected() public {
         vm.expectRevert(
             abi.encodeWithSelector(
-                ReceiptClaimVerifier.VerificationFailed.selector, bytes32(0), ReceiptClaimLib.SYSTEM_STATE_ZERO_DIGEST
+                ReceiptClaimVerifier.InvalidConfiguration.selector, address(0), ReceiptClaimLib.SYSTEM_STATE_ZERO_DIGEST
             )
         );
         new ReceiptClaimVerifier(address(0), ReceiptClaimLib.SYSTEM_STATE_ZERO_DIGEST);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                ReceiptClaimVerifier.VerificationFailed.selector, bytes32(uint256(uint160(prover))), bytes32(0)
-            )
-        );
+        vm.expectRevert(abi.encodeWithSelector(ReceiptClaimVerifier.InvalidConfiguration.selector, prover, bytes32(0)));
         new ReceiptClaimVerifier(prover, bytes32(0));
     }
 
