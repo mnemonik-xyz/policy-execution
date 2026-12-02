@@ -46,15 +46,15 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
     mapping(bytes32 => bool) public consumed;
     mapping(bytes32 => bool) public cancelled;
 
-    error InvalidConfiguration();
-    error InvalidJournal();
-    error InvalidPolicy();
-    error InvalidDomain();
-    error InvalidPayment();
-    error InvalidWindow();
-    error TaskUnavailable();
-    error BudgetExceeded();
-    error RenounceWouldLockFunds();
+    error InvalidConfiguration(bytes32 parameter);
+    error InvalidJournal(uint256 length, uint256 expected);
+    error InvalidPolicy(bytes32 policyHash, uint64 policyVersion);
+    error InvalidDomain(uint64 chainId, address vault, address token);
+    error InvalidPayment(bytes32 taskId, address recipient, uint64 amount);
+    error InvalidWindow(uint64 timestamp, uint64 validAfter, uint64 validUntil);
+    error TaskUnavailable(bytes32 taskId);
+    error BudgetExceeded(uint64 amount, uint256 remaining);
+    error RenounceWouldLockFunds(bool isPaused, uint256 balance);
 
     event PolicySet(uint64 indexed version, bytes32 indexed policyHash);
     event BudgetSet(uint256 totalBudget);
@@ -78,7 +78,10 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
         uint64 hardMaxPayment_,
         uint256 budget_
     ) Ownable(customer) {
-        if (verifier_.code.length == 0 || token_.code.length == 0 || imageId_ == bytes32(0) || hardMaxPayment_ == 0) revert InvalidConfiguration();
+        if (verifier_.code.length == 0) revert InvalidConfiguration("verifier");
+        if (token_.code.length == 0) revert InvalidConfiguration("token");
+        if (imageId_ == bytes32(0)) revert InvalidConfiguration("imageId");
+        if (hardMaxPayment_ == 0) revert InvalidConfiguration("hardMaxPayment");
         verifier = IZkvmVerifier(verifier_);
         imageId = imageId_;
         token = IERC20(token_);
@@ -96,14 +99,14 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
 
     /// @notice Lifetime allowance. Deposits, withdrawals and policy changes never reset spent.
     function setBudget(uint256 budget) external onlyOwner {
-        if (budget < totalSpent) revert InvalidConfiguration();
+        if (budget < totalSpent) revert InvalidConfiguration("budget");
         totalBudget = budget;
         emit BudgetSet(budget);
     }
 
     /// @notice Permanent across policy versions. Cancellation is not proof that a task was paid.
     function cancelTask(bytes32 taskId) external onlyOwner {
-        if (taskId == bytes32(0) || consumed[taskId] || cancelled[taskId]) revert TaskUnavailable();
+        if (taskId == bytes32(0) || consumed[taskId] || cancelled[taskId]) revert TaskUnavailable(taskId);
         cancelled[taskId] = true;
         emit TaskCancelled(taskId);
     }
@@ -111,7 +114,9 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
     /// @notice Renouncing is allowed only when it cannot strand funds: `withdraw` and `unpause` are owner-only,
     /// so a paused vault or one that still holds tokens must keep its owner.
     function renounceOwnership() public override onlyOwner {
-        if (paused() || token.balanceOf(address(this)) != 0) revert RenounceWouldLockFunds();
+        bool isPaused = paused();
+        uint256 balance = token.balanceOf(address(this));
+        if (isPaused || balance != 0) revert RenounceWouldLockFunds(isPaused, balance);
         super.renounceOwnership();
     }
 
@@ -124,36 +129,36 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
     }
 
     function withdraw(uint256 amount) external onlyOwner nonReentrant {
-        token.safeTransfer(owner(), amount);
         emit Withdrawn(owner(), amount);
+        token.safeTransfer(owner(), amount);
     }
 
     /// @notice Anyone can relay a proof; msg.sender never selects the payout address or amount.
     function pay(bytes calldata seal, bytes calldata journal) external nonReentrant whenNotPaused {
-        if (journal.length != 384) revert InvalidJournal();
+        if (journal.length != 384) revert InvalidJournal(journal.length, 384);
         Authorization memory a = abi.decode(journal, (Authorization));
         if (policyHash == bytes32(0) || a.policyHash != policyHash || a.policyVersion != policyVersion) {
-            revert InvalidPolicy();
+            revert InvalidPolicy(a.policyHash, a.policyVersion);
         }
         if (a.chainId != block.chainid || a.vault != address(this) || a.token != address(token)) {
-            revert InvalidDomain();
+            revert InvalidDomain(a.chainId, a.vault, a.token);
         }
         if (
-            a.recipient == address(0) || a.amount == 0 || a.amount > hardMaxPayment || a.taskId == bytes32(0)
-                || a.deliverableHash == bytes32(0) || a.evidenceHash == bytes32(0)
+            a.recipient == address(0) || a.recipient == address(this) || a.amount == 0 || a.amount > hardMaxPayment
+                || a.taskId == bytes32(0) || a.deliverableHash == bytes32(0) || a.evidenceHash == bytes32(0)
         ) {
-            revert InvalidPayment();
+            revert InvalidPayment(a.taskId, a.recipient, a.amount);
         }
         if (a.validAfter > a.validUntil || block.timestamp < a.validAfter || block.timestamp > a.validUntil) {
-            revert InvalidWindow();
+            revert InvalidWindow(uint64(block.timestamp), a.validAfter, a.validUntil);
         }
-        if (consumed[a.taskId] || cancelled[a.taskId]) revert TaskUnavailable();
-        if (a.amount > totalBudget - totalSpent) revert BudgetExceeded();
+        if (consumed[a.taskId] || cancelled[a.taskId]) revert TaskUnavailable(a.taskId);
+        if (a.amount > totalBudget - totalSpent) revert BudgetExceeded(a.amount, totalBudget - totalSpent);
 
         verifier.verify(seal, imageId, sha256(journal));
         consumed[a.taskId] = true;
         totalSpent += a.amount;
-        token.safeTransfer(a.recipient, a.amount);
         emit Paid(a.taskId, a.recipient, a.amount, a.policyHash, a.policyVersion, a.deliverableHash, a.evidenceHash);
+        token.safeTransfer(a.recipient, a.amount);
     }
 }

@@ -16,7 +16,7 @@ interface InvoiceProofVm {
     function etch(address, bytes calldata) external;
     function prank(address) external;
     function expectRevert() external;
-    function expectRevert(bytes4) external;
+    function expectRevert(bytes calldata) external;
 }
 
 contract RealInvoiceSettlementTest {
@@ -79,7 +79,7 @@ contract RealInvoiceSettlementTest {
         require(escrow.remaining(orderId) == ceiling - a.amount);
         require(escrow.totalReserved() == ceiling - a.amount);
         require(escrow.consumed(customer, a.recipient, a.taskId));
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectRevert(abi.encodeWithSelector(InvoiceEscrow.AlreadyPaid.selector, orderId, a.taskId));
         escrow.settle(seal, journal);
     }
 }

@@ -77,9 +77,13 @@ contract ReceiptClaimVerifierTest {
     }
 
     function testZeroProverRejected() public {
-        vm.expectRevert(ReceiptClaimVerifier.VerificationFailed.selector);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                ReceiptClaimVerifier.InvalidConfiguration.selector, address(0), ReceiptClaimLib.SYSTEM_STATE_ZERO_DIGEST
+            )
+        );
         new ReceiptClaimVerifier(address(0), ReceiptClaimLib.SYSTEM_STATE_ZERO_DIGEST);
-        vm.expectRevert(ReceiptClaimVerifier.VerificationFailed.selector);
+        vm.expectRevert(abi.encodeWithSelector(ReceiptClaimVerifier.InvalidConfiguration.selector, prover, bytes32(0)));
         new ReceiptClaimVerifier(prover, bytes32(0));
     }
 
@@ -100,12 +104,18 @@ contract ReceiptClaimVerifierTest {
         verifier.verify(badSelector, IMAGE_ID, journalDigest);
 
         // Wrong imageId reverts
-        vm.expectRevert(ReceiptClaimVerifier.VerificationFailed.selector);
-        verifier.verify(seal, bytes32(uint256(IMAGE_ID) ^ 1), journalDigest);
+        bytes32 wrongImageId = bytes32(uint256(IMAGE_ID) ^ 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(ReceiptClaimVerifier.VerificationFailed.selector, wrongImageId, journalDigest)
+        );
+        verifier.verify(seal, wrongImageId, journalDigest);
 
         // Wrong journal digest reverts
-        vm.expectRevert(ReceiptClaimVerifier.VerificationFailed.selector);
-        verifier.verify(seal, IMAGE_ID, bytes32(uint256(journalDigest) ^ 1));
+        bytes32 wrongJournalDigest = bytes32(uint256(journalDigest) ^ 1);
+        vm.expectRevert(
+            abi.encodeWithSelector(ReceiptClaimVerifier.VerificationFailed.selector, IMAGE_ID, wrongJournalDigest)
+        );
+        verifier.verify(seal, IMAGE_ID, wrongJournalDigest);
 
         // Mutated claim word or signature byte in seal reverts
         for (uint256 i = 4; i < seal.length; i++) {
@@ -117,7 +127,9 @@ contract ReceiptClaimVerifierTest {
 
         // Wrong signer key reverts
         bytes memory wrongSignerSeal = buildSeal(OTHER_KEY, IMAGE_ID, journalDigest);
-        vm.expectRevert(ReceiptClaimVerifier.VerificationFailed.selector);
+        vm.expectRevert(
+            abi.encodeWithSelector(ReceiptClaimVerifier.VerificationFailed.selector, IMAGE_ID, journalDigest)
+        );
         verifier.verify(wrongSignerSeal, IMAGE_ID, journalDigest);
 
         // Valid seal settles TaskEscrow in a single transaction

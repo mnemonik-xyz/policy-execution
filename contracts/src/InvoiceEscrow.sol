@@ -95,15 +95,15 @@ contract InvoiceEscrow is ReentrancyGuard {
     /// `keccak256(abi.encode(amount, documentHash))`, or zero for none.
     mapping(bytes32 => mapping(bytes32 => bytes32)) public approvals;
 
-    error InvalidTerms();
-    error InvalidState();
-    error Unauthorized();
-    error InvalidAuthorization();
-    error InvalidFunding();
-    error AlreadyPaid();
-    error OrderExceeded();
-    error ProofRequired();
-    error SignerAllowanceExceeded();
+    error InvalidTerms(bytes32 orderId);
+    error InvalidState(bytes32 orderId, State current);
+    error Unauthorized(bytes32 orderId, address caller);
+    error InvalidAuthorization(bytes32 orderId, bytes32 obligationId);
+    error InvalidFunding(bytes32 orderId, uint256 received, uint64 expected);
+    error AlreadyPaid(bytes32 orderId, bytes32 obligationId);
+    error OrderExceeded(bytes32 orderId, uint64 amount, uint64 remaining);
+    error ProofRequired(bytes32 orderId, uint64 amount, uint64 threshold);
+    error SignerAllowanceExceeded(bytes32 orderId, uint64 amount, uint64 remaining);
 
     event Offered(bytes32 indexed orderId, address indexed customer, Terms terms);
     event Accepted(bytes32 indexed orderId);
@@ -120,7 +120,9 @@ contract InvoiceEscrow is ReentrancyGuard {
     event Closed(bytes32 indexed orderId, uint64 refunded);
 
     constructor(address token_, address verifier_, bytes32 imageId_) {
-        if (token_.code.length == 0 || verifier_.code.length == 0 || imageId_ == bytes32(0)) revert InvalidTerms();
+        if (token_.code.length == 0 || verifier_.code.length == 0 || imageId_ == bytes32(0)) {
+            revert InvalidTerms(bytes32(0));
+        }
         token = IERC20(token_);
         verifier = IZkvmVerifier(verifier_);
         imageId = imageId_;
@@ -138,6 +140,7 @@ contract InvoiceEscrow is ReentrancyGuard {
 
     function remaining(bytes32 orderId) external view returns (uint64) {
         Order storage o = orders[orderId];
+        if (o.state == State.Closed) return 0;
         return o.maxTotal - o.spent;
     }
 
@@ -150,20 +153,20 @@ contract InvoiceEscrow is ReentrancyGuard {
     /// and the proof threshold are the buyer's choice for this order alone.
     function offer(Terms calldata t) external nonReentrant returns (bytes32 orderId) {
         orderId = orderIdFor(msg.sender, t.policyHash, t.poId);
-        if (orders[orderId].state != State.Missing) revert InvalidState();
+        if (orders[orderId].state != State.Missing) revert InvalidState(orderId, orders[orderId].state);
         if (
             t.recipient == address(0) || t.recipient == address(this) || t.policyHash == bytes32(0)
                 || t.poId == bytes32(0) || t.policyVersion == 0 || t.maxTotal == 0 || t.signerAllowance > t.maxTotal
                 || t.acceptBy < block.timestamp || t.settleBy <= t.acceptBy
         ) {
-            revert InvalidTerms();
+            revert InvalidTerms(orderId);
         }
         // A signer without room to act, or room without a signer, is a mistake; the
         // vendor cannot be the signer of its own invoices.
         if (t.signer == address(0)) {
-            if (t.signerAllowance != 0 || t.proofThreshold != 0) revert InvalidTerms();
+            if (t.signerAllowance != 0 || t.proofThreshold != 0) revert InvalidTerms(orderId);
         } else if (t.signerAllowance == 0 || t.proofThreshold == 0 || t.signer == t.recipient) {
-            revert InvalidTerms();
+            revert InvalidTerms(orderId);
         }
         Order storage o = orders[orderId];
         o.customer = msg.sender;
@@ -178,17 +181,20 @@ contract InvoiceEscrow is ReentrancyGuard {
         o.signerAllowance = t.signerAllowance;
         o.proofThreshold = t.proofThreshold;
         totalReserved += t.maxTotal;
+        emit Offered(orderId, msg.sender, t);
         uint256 beforeBalance = token.balanceOf(address(this));
         token.safeTransferFrom(msg.sender, address(this), t.maxTotal);
-        if (token.balanceOf(address(this)) != beforeBalance + t.maxTotal) revert InvalidFunding();
-        emit Offered(orderId, msg.sender, t);
+        uint256 afterBalance = token.balanceOf(address(this));
+        if (afterBalance != beforeBalance + t.maxTotal) {
+            revert InvalidFunding(orderId, afterBalance > beforeBalance ? afterBalance - beforeBalance : 0, t.maxTotal);
+        }
     }
 
     /// @notice The vendor accepts the order's recorded terms; they have no update function.
     function accept(bytes32 orderId) external nonReentrant {
         Order storage o = orders[orderId];
-        if (o.state != State.Offered || block.timestamp > o.acceptBy) revert InvalidState();
-        if (msg.sender != o.recipient) revert Unauthorized();
+        if (o.state != State.Offered || block.timestamp > o.acceptBy) revert InvalidState(orderId, o.state);
+        if (msg.sender != o.recipient) revert Unauthorized(orderId, msg.sender);
         o.state = State.Accepted;
         emit Accepted(orderId);
     }
@@ -198,29 +204,40 @@ contract InvoiceEscrow is ReentrancyGuard {
     /// approved invoices remain available subject to evidence and settlement deadlines.
     function revokeSigner(bytes32 orderId) external {
         Order storage o = orders[orderId];
-        if (o.state == State.Missing || o.state == State.Closed) revert InvalidState();
-        if (msg.sender != o.customer) revert Unauthorized();
+        if (o.state == State.Missing || o.state == State.Closed) revert InvalidState(orderId, o.state);
+        if (msg.sender != o.customer) revert Unauthorized(orderId, msg.sender);
         o.signerRevoked = true;
         emit SignerRevoked(orderId);
     }
 
     /// @notice Closes an order and returns what was not paid. The customer may cancel
     /// an unaccepted order; after acceptance only the settlement deadline closes it.
-    /// @dev Anyone may trigger a timeout; funds always return to the recorded customer.
+    /// @dev Anyone may trigger a timeout; funds return to the recorded customer.
     function close(bytes32 orderId) external nonReentrant {
+        _close(orderId, orders[orderId].customer);
+    }
+
+    /// @notice Customer-only close to a chosen address if `customer` cannot receive the token.
+    function closeTo(bytes32 orderId, address to) external nonReentrant {
+        if (msg.sender != orders[orderId].customer) revert Unauthorized(orderId, msg.sender);
+        if (to == address(0) || to == address(this)) revert InvalidTerms(orderId);
+        _close(orderId, to);
+    }
+
+    function _close(bytes32 orderId, address to) internal {
         Order storage o = orders[orderId];
         if (o.state == State.Offered) {
-            if (block.timestamp <= o.acceptBy && msg.sender != o.customer) revert Unauthorized();
+            if (block.timestamp <= o.acceptBy && msg.sender != o.customer) revert Unauthorized(orderId, msg.sender);
         } else if (o.state == State.Accepted) {
-            if (block.timestamp <= o.settleBy) revert InvalidState();
+            if (block.timestamp <= o.settleBy) revert InvalidState(orderId, o.state);
         } else {
-            revert InvalidState();
+            revert InvalidState(orderId, o.state);
         }
         uint64 refund = o.maxTotal - o.spent;
         o.state = State.Closed;
         totalReserved -= refund;
-        token.safeTransfer(o.customer, refund);
         emit Closed(orderId, refund);
+        if (refund != 0) token.safeTransfer(to, refund);
     }
 
     /// @notice Anyone can relay a proven authorization for any amount.
@@ -235,10 +252,15 @@ contract InvoiceEscrow is ReentrancyGuard {
     /// customer revoked signing.
     function settleSigned(bytes calldata journal, bytes calldata signature) external nonReentrant {
         (bytes32 orderId, Order storage o, PolicyExecutionVault.Authorization memory a) = _authorize(journal);
-        if (o.signer == address(0) || a.amount >= o.proofThreshold) revert ProofRequired();
-        if (o.signerRevoked) revert Unauthorized();
-        if (a.amount > o.signerAllowance - o.signerSpent) revert SignerAllowanceExceeded();
-        if (ECDSA.recover(signerDigest(journal), signature) != o.signer) revert Unauthorized();
+        if (o.signer == address(0) || a.amount >= o.proofThreshold) {
+            revert ProofRequired(orderId, a.amount, o.proofThreshold);
+        }
+        if (o.signerRevoked) revert Unauthorized(orderId, o.signer);
+        if (a.amount > o.signerAllowance - o.signerSpent) {
+            revert SignerAllowanceExceeded(orderId, a.amount, o.signerAllowance - o.signerSpent);
+        }
+        address recovered = ECDSA.recover(signerDigest(journal), signature);
+        if (recovered != o.signer) revert Unauthorized(orderId, recovered);
         o.signerSpent += a.amount;
         _pay(orderId, o, a.taskId, a.amount, Authenticator.Signature, a.deliverableHash, a.evidenceHash);
     }
@@ -252,10 +274,12 @@ contract InvoiceEscrow is ReentrancyGuard {
     /// @param documentHash sha256 of the invoice bytes, for the record.
     function approveInvoice(bytes32 orderId, bytes32 obligationId, uint64 amount, bytes32 documentHash) external {
         Order storage o = orders[orderId];
-        if (o.state != State.Accepted || block.timestamp > o.settleBy) revert InvalidState();
-        if (msg.sender != o.customer) revert Unauthorized();
-        if (amount == 0 || obligationId == bytes32(0) || documentHash == bytes32(0)) revert InvalidAuthorization();
-        if (consumed[o.customer][o.recipient][obligationId]) revert AlreadyPaid();
+        if (o.state != State.Accepted || block.timestamp > o.settleBy) revert InvalidState(orderId, o.state);
+        if (msg.sender != o.customer) revert Unauthorized(orderId, msg.sender);
+        if (amount == 0 || obligationId == bytes32(0) || documentHash == bytes32(0)) {
+            revert InvalidAuthorization(orderId, obligationId);
+        }
+        if (consumed[o.customer][o.recipient][obligationId]) revert AlreadyPaid(orderId, obligationId);
         approvals[orderId][obligationId] = keccak256(abi.encode(amount, documentHash));
         emit InvoiceApproved(orderId, obligationId, amount, documentHash);
     }
@@ -269,14 +293,14 @@ contract InvoiceEscrow is ReentrancyGuard {
         nonReentrant
     {
         Order storage o = orders[orderId];
-        if (o.state != State.Accepted || block.timestamp > o.settleBy) revert InvalidState();
-        if (msg.sender != o.recipient) revert Unauthorized();
-        if (consumed[o.customer][o.recipient][obligationId]) revert AlreadyPaid();
+        if (o.state != State.Accepted || block.timestamp > o.settleBy) revert InvalidState(orderId, o.state);
+        if (msg.sender != o.recipient) revert Unauthorized(orderId, msg.sender);
+        if (consumed[o.customer][o.recipient][obligationId]) revert AlreadyPaid(orderId, obligationId);
         if (
             amount == 0 || obligationId == bytes32(0) || documentHash == bytes32(0)
                 || approvals[orderId][obligationId] != keccak256(abi.encode(amount, documentHash))
-        ) revert InvalidAuthorization();
-        if (amount > o.maxTotal - o.spent) revert OrderExceeded();
+        ) revert InvalidAuthorization(orderId, obligationId);
+        if (amount > o.maxTotal - o.spent) revert OrderExceeded(orderId, amount, o.maxTotal - o.spent);
         delete approvals[orderId][obligationId];
         _pay(orderId, o, obligationId, amount, Authenticator.BuyerApproval, documentHash, bytes32(0));
     }
@@ -287,7 +311,7 @@ contract InvoiceEscrow is ReentrancyGuard {
         view
         returns (bytes32 orderId, Order storage o, PolicyExecutionVault.Authorization memory a)
     {
-        if (journal.length != JOURNAL_LENGTH) revert InvalidAuthorization();
+        if (journal.length != JOURNAL_LENGTH) revert InvalidAuthorization(bytes32(0), bytes32(0));
         bytes32 poId;
         uint64 poMaxTotal;
         address customer;
@@ -295,17 +319,17 @@ contract InvoiceEscrow is ReentrancyGuard {
             abi.decode(journal, (PolicyExecutionVault.Authorization, bytes32, uint64, address));
         orderId = orderIdFor(customer, a.policyHash, poId);
         o = orders[orderId];
-        if (o.state != State.Accepted || block.timestamp > o.settleBy) revert InvalidState();
+        if (o.state != State.Accepted || block.timestamp > o.settleBy) revert InvalidState(orderId, o.state);
         if (
             a.policyVersion != o.policyVersion || a.chainId != block.chainid || a.vault != address(this)
                 || a.token != address(token) || a.recipient != o.recipient || poMaxTotal != o.maxTotal || a.amount == 0
                 || a.taskId == bytes32(0) || a.deliverableHash == bytes32(0) || a.evidenceHash == bytes32(0)
                 || a.validAfter > a.validUntil || block.timestamp < a.validAfter || block.timestamp > a.validUntil
         ) {
-            revert InvalidAuthorization();
+            revert InvalidAuthorization(orderId, a.taskId);
         }
-        if (consumed[o.customer][o.recipient][a.taskId]) revert AlreadyPaid();
-        if (a.amount > o.maxTotal - o.spent) revert OrderExceeded();
+        if (consumed[o.customer][o.recipient][a.taskId]) revert AlreadyPaid(orderId, a.taskId);
+        if (a.amount > o.maxTotal - o.spent) revert OrderExceeded(orderId, a.amount, o.maxTotal - o.spent);
     }
 
     function _pay(
@@ -320,7 +344,7 @@ contract InvoiceEscrow is ReentrancyGuard {
         consumed[o.customer][o.recipient][taskId] = true;
         o.spent += amount;
         totalReserved -= amount;
-        token.safeTransfer(o.recipient, amount);
         emit Paid(orderId, taskId, amount, authenticator, deliverableHash, evidenceHash);
+        token.safeTransfer(o.recipient, amount);
     }
 }

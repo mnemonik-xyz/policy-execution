@@ -10,7 +10,7 @@ interface InvoiceVm {
     function prank(address) external;
     function warp(uint256) external;
     function expectRevert() external;
-    function expectRevert(bytes4) external;
+    function expectPartialRevert(bytes4) external;
     function readFile(string calldata) external view returns (string memory);
     function parseJsonBytes(string calldata, string calldata) external pure returns (bytes memory);
     function parseJsonBytes32(string calldata, string calldata) external pure returns (bytes32);
@@ -140,10 +140,10 @@ contract InvoiceEscrowTest {
     function testReservesFullOrderAndRequiresVendorAcceptance() public {
         require(escrow.totalReserved() == 3000 && token.balanceOf(address(escrow)) == 3000);
         bytes memory j = invoice(keccak256("INV-1"), 1320);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.settle(hex"abcd", j);
         vm.prank(RELAYER);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.accept(id);
         accept();
         vm.prank(RELAYER);
@@ -157,7 +157,7 @@ contract InvoiceEscrowTest {
         escrow.settle(hex"abcd", invoice(keccak256("INV-2"), 1000));
         require(escrow.remaining(id) == 680);
         bytes memory over = invoice(keccak256("INV-3"), 681);
-        vm.expectRevert(InvoiceEscrow.OrderExceeded.selector);
+        vm.expectPartialRevert(InvoiceEscrow.OrderExceeded.selector);
         escrow.settle(hex"abcd", over);
         escrow.settle(hex"abcd", invoice(keccak256("INV-3"), 680));
         require(token.balanceOf(VENDOR) == 3000 && escrow.remaining(id) == 0 && escrow.totalReserved() == 0);
@@ -167,7 +167,7 @@ contract InvoiceEscrowTest {
         accept();
         escrow.settle(hex"abcd", invoice(keccak256("INV-1"), 100));
         bytes memory again = invoice(keccak256("INV-1"), 100);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settle(hex"abcd", again);
         // A second order under another policy still cannot pay the same obligation.
         bytes32 other = escrow.offer(terms(keccak256("other-policy"), PO, VENDOR, 500));
@@ -176,21 +176,21 @@ contract InvoiceEscrowTest {
         PolicyExecutionVault.Authorization memory a = base(keccak256("INV-1"), 100);
         a.policyHash = keccak256("other-policy");
         bytes memory crossOrder = encode(a, PO, 500);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settle(hex"abcd", crossOrder);
     }
 
     function testSameOrderNumberUnderDifferentPoliciesDoesNotCollide() public {
         bytes32 other = escrow.offer(terms(keccak256("other-buyer"), PO, VENDOR, 500));
         require(other != id && escrow.totalReserved() == 3500);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.offer(terms(POLICY, PO, RELAYER, 1));
     }
 
     function testProvenOrderCeilingMustMatchFundedOrder() public {
         accept();
         bytes memory j = encode(base(keccak256("INV-1"), 100), PO, 2999);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settle(hex"abcd", j);
     }
 
@@ -214,7 +214,7 @@ contract InvoiceEscrowTest {
         }
         // An order ID that was never funded finds no accepted order.
         bytes memory missing = encode(base(keccak256("INV-X"), 100), keccak256("PO-00"), 3000);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.settle(hex"abcd", missing);
         require(spent() == 0);
     }
@@ -226,7 +226,7 @@ contract InvoiceEscrowTest {
         escrow.settle(hex"abcd", unproved);
         bytes memory taskFormat = abi.encode(base(keccak256("INV-1"), 100));
         verifier.approve(taskFormat);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settle(hex"abcd", taskFormat);
         bytes memory j = invoice(keccak256("INV-1"), 100);
         vm.expectRevert();
@@ -236,37 +236,37 @@ contract InvoiceEscrowTest {
     function testAcceptedOrderClosesOnlyAfterDeadlineAndRefundsRemainder() public {
         accept();
         escrow.settle(hex"abcd", invoice(keccak256("INV-1"), 1320));
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.close(id);
         vm.warp(5000);
         bytes memory late = invoice(keccak256("INV-2"), 100);
         escrow.settle(hex"abcd", late);
         vm.warp(5001);
         bytes memory expired = invoice(keccak256("INV-3"), 100);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.settle(hex"abcd", expired);
         uint256 before = token.balanceOf(address(this));
         vm.prank(RELAYER);
         escrow.close(id);
         require(token.balanceOf(address(this)) == before + 1580 && escrow.totalReserved() == 0);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.close(id);
     }
 
     function testUnacceptedOrderCancellation() public {
         vm.prank(RELAYER);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.close(id);
         escrow.close(id);
         require(token.balanceOf(address(this)) == 10_000 && escrow.totalReserved() == 0);
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.accept(id);
         // After the acceptance deadline anyone may return an unaccepted order.
         bytes32 second = escrow.offer(terms(POLICY, keccak256("PO-78"), VENDOR, 100));
         vm.warp(1201);
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.accept(second);
         vm.prank(RELAYER);
         escrow.close(second);
@@ -285,7 +285,7 @@ contract InvoiceEscrowTest {
             if (field == 3) bad.maxTotal = 0;
             if (field == 4) bad.settleBy = 1200;
             if (field == 5) bad.acceptBy = 999;
-            vm.expectRevert(InvoiceEscrow.InvalidTerms.selector);
+            vm.expectPartialRevert(InvoiceEscrow.InvalidTerms.selector);
             escrow.offer(bad);
         }
     }
@@ -302,11 +302,11 @@ contract InvoiceEscrowTest {
             terms(p, PO, VENDOR, 100, VENDOR, 10, 10)
         ];
         for (uint256 i; i < bad.length; i++) {
-            vm.expectRevert(InvoiceEscrow.InvalidTerms.selector);
+            vm.expectPartialRevert(InvoiceEscrow.InvalidTerms.selector);
             escrow.offer(bad[i]);
         }
         // An allowance above the ceiling is not a valid order.
-        vm.expectRevert(InvoiceEscrow.InvalidTerms.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidTerms.selector);
         escrow.offer(terms(p, PO, VENDOR, 100, signer, 101, 10));
         escrow.offer(terms(p, PO, VENDOR, 100, signer, 100, 10));
     }
@@ -317,7 +317,7 @@ contract InvoiceEscrowTest {
         feeToken.mint(address(this), 100);
         feeToken.approve(address(feeEscrow), 100);
         feeToken.configure(address(0), "", true);
-        vm.expectRevert(InvoiceEscrow.InvalidFunding.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidFunding.selector);
         feeEscrow.offer(terms(POLICY, PO, VENDOR, 100));
     }
 
@@ -333,7 +333,7 @@ contract InvoiceEscrowTest {
                 escrow.settle(hex"abcd", j);
                 paid += amounts[i];
             } else {
-                vm.expectRevert(InvoiceEscrow.OrderExceeded.selector);
+                vm.expectPartialRevert(InvoiceEscrow.OrderExceeded.selector);
                 escrow.settle(hex"abcd", j);
             }
         }
@@ -350,14 +350,14 @@ contract InvoiceEscrowTest {
         require(escrow.remaining(id) == 2001 && escrow.totalReserved() == 2001);
         // The same obligation cannot be paid again by proof either.
         bytes memory proven = invoice(keccak256("INV-S1"), 999);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settle(hex"abcd", proven);
     }
 
     function testAmountAtOrAboveThresholdRequiresProof() public {
         accept();
         (bytes memory j, bytes memory sig) = signed(keccak256("INV-S2"), THRESHOLD);
-        vm.expectRevert(InvoiceEscrow.ProofRequired.selector);
+        vm.expectPartialRevert(InvoiceEscrow.ProofRequired.selector);
         escrow.settleSigned(j, sig);
         // The proof path takes the same journal.
         verifier.approve(j);
@@ -370,7 +370,7 @@ contract InvoiceEscrowTest {
         (bytes memory j1, bytes memory s1) = signed(keccak256("INV-S3"), 900);
         escrow.settleSigned(j1, s1);
         (bytes memory j2, bytes memory s2) = signed(keccak256("INV-S4"), 601);
-        vm.expectRevert(InvoiceEscrow.SignerAllowanceExceeded.selector);
+        vm.expectPartialRevert(InvoiceEscrow.SignerAllowanceExceeded.selector);
         escrow.settleSigned(j2, s2);
         (bytes memory j3, bytes memory s3) = signed(keccak256("INV-S5"), 600);
         escrow.settleSigned(j3, s3);
@@ -384,12 +384,12 @@ contract InvoiceEscrowTest {
         accept();
         bytes memory j = abi.encode(base(keccak256("INV-S7"), 100), PO, uint64(3000), address(this));
         bytes memory other = signWith(0xB0B, j);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.settleSigned(j, other);
         bytes memory sig = signWith(SIGNER_KEY, j);
         // A signature over a different journal does not transfer.
         bytes memory altered = abi.encode(base(keccak256("INV-S8"), 100), PO, uint64(3000), address(this));
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.settleSigned(altered, sig);
         // High-s form of a valid signature is rejected by ECDSA.recover.
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(SIGNER_KEY, escrow.signerDigest(j));
@@ -409,22 +409,22 @@ contract InvoiceEscrowTest {
         a.recipient = RELAYER;
         bytes memory redirected = abi.encode(a, PO, uint64(3000), address(this));
         bytes memory sig = signWith(SIGNER_KEY, redirected);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settleSigned(redirected, sig);
         vm.warp(5001);
         (bytes memory late, bytes memory lateSig) = signed(keccak256("INV-S10"), 100);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.settleSigned(late, lateSig);
     }
 
     function testCustomerCanRevokeSignerButNotProofs() public {
         accept();
         vm.prank(RELAYER);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.revokeSigner(id);
         escrow.revokeSigner(id);
         (bytes memory j, bytes memory sig) = signed(keccak256("INV-S11"), 100);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.settleSigned(j, sig);
         verifier.approve(j);
         escrow.settle(hex"abcd", j);
@@ -440,7 +440,7 @@ contract InvoiceEscrowTest {
         a.policyHash = p;
         bytes memory j = abi.encode(a, PO, uint64(100), address(this));
         bytes memory sig = signWith(SIGNER_KEY, j);
-        vm.expectRevert(InvoiceEscrow.ProofRequired.selector);
+        vm.expectPartialRevert(InvoiceEscrow.ProofRequired.selector);
         escrow.settleSigned(j, sig);
         verifier.approve(j);
         escrow.settle(hex"abcd", j);
@@ -461,13 +461,13 @@ contract InvoiceEscrowTest {
         // The first order's signer cannot settle the second order.
         bytes memory wrong = signWith(SIGNER_KEY, j);
         bytes memory right = signWith(otherKey, j);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.settleSigned(j, wrong);
         escrow.settleSigned(j, right);
         // And the second order's signer cannot settle the first.
         (bytes memory j1, bytes memory s1) = signed(keccak256("INV-P2"), 100);
         bytes memory wrong1 = signWith(otherKey, j1);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.settleSigned(j1, wrong1);
         escrow.settleSigned(j1, s1);
         require(token.balanceOf(VENDOR) == 200);
@@ -483,28 +483,28 @@ contract InvoiceEscrowTest {
     function testBuyerApprovalWithinBounds() public {
         bytes32 obligation = keccak256("INV-ASK-1");
         bytes32 document = keccak256("ask document");
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.approveInvoice(id, obligation, 700, document);
         accept();
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.approveInvoice(id, obligation, 0, document);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.approveInvoice(id, bytes32(0), 700, document);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.approveInvoice(id, obligation, 700, bytes32(0));
         // Without an approval, the vendor gets nothing.
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settleApproved(id, obligation, 700, document);
         // An approval above the remaining ceiling records but cannot pay.
         escrow.approveInvoice(id, obligation, 3001, document);
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.OrderExceeded.selector);
+        vm.expectPartialRevert(InvoiceEscrow.OrderExceeded.selector);
         escrow.settleApproved(id, obligation, 3001, document);
         // A new approval replaces the previous one.
         escrow.approveInvoice(id, obligation, 700, document);
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settleApproved(id, obligation, 3001, document);
         vm.prank(VENDOR);
         escrow.settleApproved(id, obligation, 700, document);
@@ -512,17 +512,17 @@ contract InvoiceEscrowTest {
         require(escrow.remaining(id) == 2300 && escrow.totalReserved() == 2300);
         require(escrow.approvals(id, obligation) == bytes32(0));
         // Once approved, neither a proof nor a signature nor a second approval pays it again.
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.approveInvoice(id, obligation, 1, document);
         bytes memory proven = invoice(obligation, 700);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settle(hex"abcd", proven);
         (bytes memory j, bytes memory sig) = signed(obligation, 700);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settleSigned(j, sig);
         // And an invoice paid by proof cannot be approved again.
         escrow.settle(hex"abcd", invoice(keccak256("INV-2"), 100));
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.approveInvoice(id, keccak256("INV-2"), 100, document);
         // Approval ignores the signer allowance and threshold but not the deadline.
         escrow.approveInvoice(id, keccak256("INV-ASK-2"), 2000, document);
@@ -531,10 +531,10 @@ contract InvoiceEscrowTest {
         require(spent() == 2800 && signerSpent() == 0);
         escrow.approveInvoice(id, keccak256("INV-ASK-3"), 1, document);
         vm.warp(5001);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.approveInvoice(id, keccak256("INV-ASK-4"), 1, document);
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidState.selector);
         escrow.settleApproved(id, keccak256("INV-ASK-3"), 1, document);
     }
 
@@ -546,7 +546,7 @@ contract InvoiceEscrowTest {
         bytes32 document = keccak256("vendor invoice");
         bytes memory proven = invoice(obligation, 1000);
         escrow.approveInvoice(id, obligation, 1, document);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.settleApproved(id, obligation, 1, document);
         require(!escrow.consumed(address(this), VENDOR, obligation) && spent() == 0);
         vm.prank(RELAYER);
@@ -554,7 +554,7 @@ contract InvoiceEscrowTest {
         require(token.balanceOf(VENDOR) == 1000 && spent() == 1000);
         // The stale approval cannot pay the same obligation a second time.
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settleApproved(id, obligation, 1, document);
         vm.warp(5001);
         escrow.close(id);
@@ -567,14 +567,14 @@ contract InvoiceEscrowTest {
         bytes32 obligation = keccak256("INV-ASK-COPY");
         bytes32 document = keccak256("ask document");
         vm.prank(RELAYER);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.approveInvoice(id, obligation, 700, document);
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.approveInvoice(id, obligation, 700, document);
         escrow.approveInvoice(id, obligation, 700, document);
         vm.prank(RELAYER);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.settleApproved(id, obligation, 700, document);
         // Another buyer with an order to the same vendor cannot use this approval either.
         address otherBuyer = address(0xB0B);
@@ -586,14 +586,14 @@ contract InvoiceEscrowTest {
         vm.prank(VENDOR);
         escrow.accept(otherOrder);
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settleApproved(otherOrder, obligation, 700, document);
         // The vendor cannot change the approved amount or document.
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settleApproved(id, obligation, 701, document);
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settleApproved(id, obligation, 700, keccak256("other document"));
         require(
             spent() == 0 && escrow.order(otherOrder).spent == 0 && !escrow.consumed(address(this), VENDOR, obligation)
@@ -611,14 +611,14 @@ contract InvoiceEscrowTest {
         escrow.settleApproved(id, obligation, 600, document);
         require(token.balanceOf(VENDOR) == 600 && spent() == 600 && escrow.consumed(address(this), VENDOR, obligation));
         vm.prank(VENDOR);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settleApproved(id, obligation, 600, document);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.approveInvoice(id, obligation, 400, document);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settle(hex"abcd", proven);
         (bytes memory j, bytes memory sig) = signed(obligation, 400);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settleSigned(j, sig);
         require(token.balanceOf(VENDOR) == 600 && spent() == 600);
     }
@@ -652,7 +652,7 @@ contract InvoiceEscrowTest {
         bytes memory proven = invoice(obligation, 1000);
         (bytes memory j, bytes memory sig) = signed(obligation, 1);
         escrow.settleSigned(j, sig);
-        vm.expectRevert(InvoiceEscrow.AlreadyPaid.selector);
+        vm.expectPartialRevert(InvoiceEscrow.AlreadyPaid.selector);
         escrow.settle(hex"abcd", proven);
         require(token.balanceOf(VENDOR) == 1 && signerSpent() == 1);
     }
@@ -669,7 +669,7 @@ contract InvoiceEscrowTest {
                 escrow.settleSigned(j, sig);
                 paid += amounts[i];
             } else {
-                vm.expectRevert(InvoiceEscrow.SignerAllowanceExceeded.selector);
+                vm.expectPartialRevert(InvoiceEscrow.SignerAllowanceExceeded.selector);
                 escrow.settleSigned(j, sig);
             }
         }
@@ -738,7 +738,7 @@ contract InvoiceEscrowTest {
         bytes memory redirected = abi.encode(base(obligation, 100), PO, uint64(3000), otherBuyer);
         vm.expectRevert();
         escrow.settle(hex"abcd", redirected);
-        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        vm.expectPartialRevert(InvoiceEscrow.Unauthorized.selector);
         escrow.settleSigned(redirected, sig);
 
         escrow.settleSigned(journal, sig);
@@ -756,9 +756,9 @@ contract InvoiceEscrowTest {
         bytes memory legacy = abi.encode(base(keccak256("legacy"), 100), PO, uint64(3000));
         verifier.approve(legacy);
         bytes memory signature = signWith(SIGNER_KEY, legacy);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settle(hex"abcd", legacy);
-        vm.expectRevert(InvoiceEscrow.InvalidAuthorization.selector);
+        vm.expectPartialRevert(InvoiceEscrow.InvalidAuthorization.selector);
         escrow.settleSigned(legacy, signature);
     }
 
