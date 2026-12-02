@@ -11,14 +11,14 @@ contract SolverBountyEscrow is TaskEscrow {
     // ASCII "warrant/schedule/v1", u32 count, up to 128 (u32, u32, u64) assignments.
     uint256 public constant MAX_RESULT_BYTES = 19 + 4 + 128 * 16;
     event ResultPublished(bytes32 indexed taskId, bytes32 indexed resultHash, uint64 totalCost, bytes result);
-    error ResultRequired();
-    error InvalidResult();
+    error ResultRequired(uint256 journalLength);
+    error InvalidResult(bytes32 taskId, uint256 length, bytes32 actualHash, bytes32 expectedHash);
 
     constructor(address token_, address verifier_, bytes32 imageId_) TaskEscrow(token_, verifier_, imageId_) {}
 
     /// @notice Disable the inherited hash-only entry point, including calls through the TaskEscrow ABI.
-    function settle(bytes calldata, bytes calldata) external pure override {
-        revert ResultRequired();
+    function settle(bytes calldata, bytes calldata journal) external pure override {
+        revert ResultRequired(journal.length);
     }
 
     /// @notice Any relayer can deliver and settle. The accepted seller always receives the payment.
@@ -27,11 +27,15 @@ contract SolverBountyEscrow is TaskEscrow {
         external
         nonReentrant
     {
-        if (journal.length != 416) revert InvalidAuthorization();
+        if (journal.length != 416) revert InvalidAuthorization(bytes32(0));
         (PolicyExecutionVault.Authorization memory a, uint64 totalCost) =
             abi.decode(journal, (PolicyExecutionVault.Authorization, uint64));
-        if (result.length < 39 || result.length > MAX_RESULT_BYTES || sha256(result) != a.deliverableHash) {
-            revert InvalidResult();
+        if (result.length < 39 || result.length > MAX_RESULT_BYTES) {
+            revert InvalidResult(a.taskId, result.length, bytes32(0), a.deliverableHash);
+        }
+        bytes32 actualHash = sha256(result);
+        if (actualHash != a.deliverableHash) {
+            revert InvalidResult(a.taskId, result.length, actualHash, a.deliverableHash);
         }
         // The proof authenticates the whole 13-word journal, including totalCost.
         // The guest checks canonical encoding, completeness and every scheduling constraint.

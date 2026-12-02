@@ -18,10 +18,12 @@ contract ReceiptClaimVerifier is IZkvmVerifier {
     bytes32 public immutable SYSTEM_STATE_ZERO_DIGEST;
 
     error SelectorMismatch(bytes4 received, bytes4 expected);
-    error VerificationFailed();
+    error VerificationFailed(bytes32 imageId, bytes32 journalDigest);
 
     constructor(address prover_, bytes32 systemStateZeroDigest_) {
-        if (prover_ == address(0) || systemStateZeroDigest_ == bytes32(0)) revert VerificationFailed();
+        if (prover_ == address(0) || systemStateZeroDigest_ == bytes32(0)) {
+            revert VerificationFailed(bytes32(uint256(uint160(prover_))), systemStateZeroDigest_);
+        }
         prover = prover_;
         SYSTEM_STATE_ZERO_DIGEST = systemStateZeroDigest_;
         SELECTOR = bytes4(sha256(abi.encodePacked(SEAL_TAG, VERSION, prover_)));
@@ -55,15 +57,15 @@ contract ReceiptClaimVerifier is IZkvmVerifier {
 
     /// @inheritdoc IZkvmVerifier
     function verify(bytes calldata seal, bytes32 imageId, bytes32 journalDigest) external view {
-        if (seal.length != 101 || imageId == bytes32(0)) revert VerificationFailed();
+        if (seal.length != 101 || imageId == bytes32(0)) revert VerificationFailed(imageId, journalDigest);
         bytes4 received = bytes4(seal[:4]);
         if (received != SELECTOR) {
             revert SelectorMismatch(received, SELECTOR);
         }
         bytes32 expectedClaim = claimDigest(imageId, journalDigest);
-        if (bytes32(seal[4:36]) != expectedClaim) revert VerificationFailed();
+        if (bytes32(seal[4:36]) != expectedClaim) revert VerificationFailed(imageId, journalDigest);
         bytes32 digest =
             sha256(abi.encodePacked(SEAL_TAG, uint256(block.chainid), address(this), SELECTOR, expectedClaim));
-        if (ECDSA.recover(digest, seal[36:101]) != prover) revert VerificationFailed();
+        if (ECDSA.recover(digest, seal[36:101]) != prover) revert VerificationFailed(imageId, journalDigest);
     }
 }
