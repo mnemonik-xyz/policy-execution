@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LicenseRef-Mnemonik-SRL-1.0
-pragma solidity ^0.8.24;
+pragma solidity 0.8.28;
 
 import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import {IZkvmVerifier} from "./PolicyExecutionVault.sol";
 
 /// @notice Verifies selector-prefixed zkVM execution receipt claims and cryptographic prover seals.
+/// @custom:upgrade-strategy Not upgradeable: no proxy, immutable prover and system state digest. A fix or key rotation means deploying a new verifier and new escrows/vaults pointing to it.
 contract ReceiptClaimVerifier is IZkvmVerifier {
     string public constant VERSION = "3.0.0";
 

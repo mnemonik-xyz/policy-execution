@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-Mnemonik-SRL-1.0
-pragma solidity ^0.8.24;
+pragma solidity 0.8.28;
 
 import {TaskEscrow} from "./TaskEscrow.sol";
 import {PolicyExecutionVault} from "./PolicyExecutionVault.sol";
 
 /// @notice Fixed-price solver tasks. A successful payment must publish the proven result.
 /// @dev Pins a solver guest at deployment. No signer, reviewer, approval or hash-only settlement path.
+/// @custom:upgrade-strategy Not upgradeable: no proxy, immutable token, verifier and image. A fix means deploying a new escrow for future tasks; active tasks settle or refund on this one.
 contract SolverBountyEscrow is TaskEscrow {
     // ASCII "warrant/schedule/v1", u32 count, up to 128 (u32, u32, u64) assignments.
     uint256 public constant MAX_RESULT_BYTES = 19 + 4 + 128 * 16;
