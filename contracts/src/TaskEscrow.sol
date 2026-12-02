@@ -91,13 +91,13 @@ contract TaskEscrow is ReentrancyGuard {
         tasks[taskId] =
             Task(msg.sender, recipient, policyHash, policyVersion, amount, acceptBy, settleBy, State.Offered);
         totalReserved += amount;
+        emit Offered(taskId, msg.sender, recipient, policyHash, policyVersion, amount, acceptBy, settleBy);
         uint256 beforeBalance = token.balanceOf(address(this));
         token.safeTransferFrom(msg.sender, address(this), amount);
         uint256 afterBalance = token.balanceOf(address(this));
         if (afterBalance != beforeBalance + amount) {
             revert InvalidFunding(taskId, afterBalance > beforeBalance ? afterBalance - beforeBalance : 0, amount);
         }
-        emit Offered(taskId, msg.sender, recipient, policyHash, policyVersion, amount, acceptBy, settleBy);
     }
 
     /// @notice Acceptance commits to all recorded terms, which have no update function.
@@ -133,8 +133,8 @@ contract TaskEscrow is ReentrancyGuard {
         }
         t.state = State.Refunded;
         totalReserved -= t.amount;
-        token.safeTransfer(to, t.amount);
         emit Refunded(taskId);
+        token.safeTransfer(to, t.amount);
     }
 
     /// @notice Anyone can relay, but only the accepted recipient receives the fixed, reserved amount.
@@ -161,7 +161,7 @@ contract TaskEscrow is ReentrancyGuard {
         verifier.verify(seal, imageId, sha256(journal));
         t.state = State.Paid;
         totalReserved -= t.amount;
-        token.safeTransfer(t.recipient, t.amount);
         emit Paid(a.taskId, a.deliverableHash, a.evidenceHash);
+        token.safeTransfer(t.recipient, t.amount);
     }
 }

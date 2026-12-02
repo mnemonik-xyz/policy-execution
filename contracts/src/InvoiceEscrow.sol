@@ -180,13 +180,13 @@ contract InvoiceEscrow is ReentrancyGuard {
         o.signerAllowance = t.signerAllowance;
         o.proofThreshold = t.proofThreshold;
         totalReserved += t.maxTotal;
+        emit Offered(orderId, msg.sender, t);
         uint256 beforeBalance = token.balanceOf(address(this));
         token.safeTransferFrom(msg.sender, address(this), t.maxTotal);
         uint256 afterBalance = token.balanceOf(address(this));
         if (afterBalance != beforeBalance + t.maxTotal) {
             revert InvalidFunding(orderId, afterBalance > beforeBalance ? afterBalance - beforeBalance : 0, t.maxTotal);
         }
-        emit Offered(orderId, msg.sender, t);
     }
 
     /// @notice The vendor accepts the order's recorded terms; they have no update function.
@@ -235,8 +235,8 @@ contract InvoiceEscrow is ReentrancyGuard {
         uint64 refund = o.maxTotal - o.spent;
         o.state = State.Closed;
         totalReserved -= refund;
-        if (refund != 0) token.safeTransfer(to, refund);
         emit Closed(orderId, refund);
+        if (refund != 0) token.safeTransfer(to, refund);
     }
 
     /// @notice Anyone can relay a proven authorization for any amount.
@@ -343,7 +343,7 @@ contract InvoiceEscrow is ReentrancyGuard {
         consumed[o.customer][o.recipient][taskId] = true;
         o.spent += amount;
         totalReserved -= amount;
-        token.safeTransfer(o.recipient, amount);
         emit Paid(orderId, taskId, amount, authenticator, deliverableHash, evidenceHash);
+        token.safeTransfer(o.recipient, amount);
     }
 }

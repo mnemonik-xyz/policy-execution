@@ -39,7 +39,7 @@ contract SolverBountyEscrow is TaskEscrow {
         }
         // The proof authenticates the whole 13-word journal, including totalCost.
         // The guest checks canonical encoding, completeness and every scheduling constraint.
-        _settle(seal, journal, a);
         emit ResultPublished(a.taskId, a.deliverableHash, totalCost, result);
+        _settle(seal, journal, a);
     }
 }

@@ -129,8 +129,8 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
     }
 
     function withdraw(uint256 amount) external onlyOwner nonReentrant {
-        token.safeTransfer(owner(), amount);
         emit Withdrawn(owner(), amount);
+        token.safeTransfer(owner(), amount);
     }
 
     /// @notice Anyone can relay a proof; msg.sender never selects the payout address or amount.
@@ -158,7 +158,7 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
         verifier.verify(seal, imageId, sha256(journal));
         consumed[a.taskId] = true;
         totalSpent += a.amount;
-        token.safeTransfer(a.recipient, a.amount);
         emit Paid(a.taskId, a.recipient, a.amount, a.policyHash, a.policyVersion, a.deliverableHash, a.evidenceHash);
+        token.safeTransfer(a.recipient, a.amount);
     }
 }
