@@ -85,7 +85,7 @@ contract OlympixReviewTest {
         vm.warp(2001);
 
         token.setBlocked(address(this), true);
-        vm.expectRevert();
+        vm.expectRevert(bytes("blocked"));
         escrow.refund(id);
         (,,,,,,, TaskEscrow.State s) = escrow.tasks(id);
         require(s == TaskEscrow.State.Accepted, "state must not change");
@@ -110,7 +110,7 @@ contract OlympixReviewTest {
         vm.warp(5001);
 
         token.setBlocked(address(this), true);
-        vm.expectRevert();
+        vm.expectRevert(bytes("blocked"));
         escrow.close(id);
         require(escrow.order(id).state == InvoiceEscrow.State.Accepted, "state must not change");
         require(escrow.totalReserved() == 3000, "reservation intact");
