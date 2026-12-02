@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-Mnemonik-SRL-1.0
-pragma solidity ^0.8.24;
+pragma solidity 0.8.28;
 
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
@@ -15,6 +15,7 @@ interface IZkvmVerifier {
 
 /// @notice Customer-controlled spending vault, not an irrevocable task escrow.
 /// @dev Requires a standard non-rebasing, non-fee-on-transfer ERC-20. No proxy or verifier setter.
+/// @custom:upgrade-strategy Not upgradeable: no proxy, immutable verifier, image and token. A fix means deploying a new vault; the customer withdraws from the old one.
 contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -53,6 +54,7 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
     error InvalidWindow();
     error TaskUnavailable();
     error BudgetExceeded();
+    error RenounceWouldLockFunds();
 
     event PolicySet(uint64 indexed version, bytes32 indexed policyHash);
     event BudgetSet(uint256 totalBudget);
@@ -104,6 +106,13 @@ contract PolicyExecutionVault is Ownable2Step, Pausable, ReentrancyGuard {
         if (taskId == bytes32(0) || consumed[taskId] || cancelled[taskId]) revert TaskUnavailable();
         cancelled[taskId] = true;
         emit TaskCancelled(taskId);
+    }
+
+    /// @notice Renouncing is allowed only when it cannot strand funds: `withdraw` and `unpause` are owner-only,
+    /// so a paused vault or one that still holds tokens must keep its owner.
+    function renounceOwnership() public override onlyOwner {
+        if (paused() || token.balanceOf(address(this)) != 0) revert RenounceWouldLockFunds();
+        super.renounceOwnership();
     }
 
     function pause() external onlyOwner {
