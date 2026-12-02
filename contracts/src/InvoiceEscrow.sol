@@ -206,8 +206,19 @@ contract InvoiceEscrow is ReentrancyGuard {
 
     /// @notice Closes an order and returns what was not paid. The customer may cancel
     /// an unaccepted order; after acceptance only the settlement deadline closes it.
-    /// @dev Anyone may trigger a timeout; funds always return to the recorded customer.
+    /// @dev Anyone may trigger a timeout; funds return to the recorded customer.
     function close(bytes32 orderId) external nonReentrant {
+        _close(orderId, orders[orderId].customer);
+    }
+
+    /// @notice Customer-only close to a chosen address if `customer` cannot receive the token.
+    function closeTo(bytes32 orderId, address to) external nonReentrant {
+        if (msg.sender != orders[orderId].customer) revert Unauthorized();
+        if (to == address(0) || to == address(this)) revert InvalidTerms();
+        _close(orderId, to);
+    }
+
+    function _close(bytes32 orderId, address to) internal {
         Order storage o = orders[orderId];
         if (o.state == State.Offered) {
             if (block.timestamp <= o.acceptBy && msg.sender != o.customer) revert Unauthorized();
@@ -219,7 +230,7 @@ contract InvoiceEscrow is ReentrancyGuard {
         uint64 refund = o.maxTotal - o.spent;
         o.state = State.Closed;
         totalReserved -= refund;
-        token.safeTransfer(o.customer, refund);
+        if (refund != 0) token.safeTransfer(to, refund);
         emit Closed(orderId, refund);
     }
 

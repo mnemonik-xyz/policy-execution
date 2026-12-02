@@ -105,8 +105,19 @@ contract TaskEscrow is ReentrancyGuard {
     }
 
     /// @notice Customer may cancel only an unaccepted offer. After acceptance, only timeout permits refund.
-    /// @dev Anyone may trigger timeout; funds always return to the recorded customer.
+    /// @dev Anyone may trigger timeout; funds return to the recorded customer.
     function refund(bytes32 taskId) external nonReentrant {
+        _refund(taskId, tasks[taskId].customer);
+    }
+
+    /// @notice Customer-only refund to a chosen address if `customer` cannot receive the token.
+    function refundTo(bytes32 taskId, address to) external nonReentrant {
+        if (msg.sender != tasks[taskId].customer) revert Unauthorized();
+        if (to == address(0) || to == address(this)) revert InvalidTerms();
+        _refund(taskId, to);
+    }
+
+    function _refund(bytes32 taskId, address to) internal {
         Task storage t = tasks[taskId];
         if (t.state == State.Offered) {
             if (block.timestamp <= t.acceptBy && msg.sender != t.customer) revert Unauthorized();
@@ -117,7 +128,7 @@ contract TaskEscrow is ReentrancyGuard {
         }
         t.state = State.Refunded;
         totalReserved -= t.amount;
-        token.safeTransfer(t.customer, t.amount);
+        token.safeTransfer(to, t.amount);
         emit Refunded(taskId);
     }
 

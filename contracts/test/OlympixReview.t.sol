@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {PolicyExecutionVault} from "../src/PolicyExecutionVault.sol";
 import {TaskEscrow} from "../src/TaskEscrow.sol";
+import {SolverBountyEscrow} from "../src/SolverBountyEscrow.sol";
 import {InvoiceEscrow} from "../src/InvoiceEscrow.sol";
 import {ReceiptClaimVerifier} from "../src/ReceiptClaimVerifier.sol";
 import {JournalVerifier, TestToken} from "./PolicyExecutionVault.t.sol";
@@ -70,7 +71,7 @@ contract OlympixReviewTest {
         );
     }
 
-    // ------------------------------------------------------------------ F-01 (open): blocklisted customer refund
+    // ------------------------------------------------------------------ F-01 (fixed): blocklisted customer refund
 
     function test_F01_taskEscrowRefundRevertsAtomicallyForBlockedCustomerAndRecoversWhenUnblocked() public {
         vm.warp(1000);
@@ -96,6 +97,60 @@ contract OlympixReviewTest {
         require(token.balanceOf(address(this)) == 100 && escrow.totalReserved() == 0, "refund after unblock");
     }
 
+    function test_F01_blockedCustomerRecoversTaskViaRefundTo() public {
+        vm.warp(1000);
+        BlockableToken token = new BlockableToken();
+        JournalVerifier verifier = new JournalVerifier();
+        TaskEscrow escrow = new TaskEscrow(address(token), address(verifier), bytes32(uint256(1)));
+        address fallbackAddr = address(0xCAFE);
+        token.mint(address(this), 100);
+        token.approve(address(escrow), 100);
+        bytes32 id = escrow.offer(bytes32(uint256(1)), VENDOR, POLICY, 1, 100, 1200, 2000);
+        vm.prank(VENDOR);
+        escrow.accept(id);
+
+        vm.expectRevert(TaskEscrow.InvalidState.selector);
+        escrow.refundTo(id, fallbackAddr);
+
+        vm.warp(2001);
+        token.setBlocked(address(this), true);
+
+        vm.prank(VENDOR);
+        vm.expectRevert(TaskEscrow.Unauthorized.selector);
+        escrow.refundTo(id, fallbackAddr);
+
+        vm.expectRevert(TaskEscrow.InvalidTerms.selector);
+        escrow.refundTo(id, address(0));
+        vm.expectRevert(TaskEscrow.InvalidTerms.selector);
+        escrow.refundTo(id, address(escrow));
+
+        escrow.refundTo(id, fallbackAddr);
+        (,,,,,,, TaskEscrow.State s) = escrow.tasks(id);
+        require(s == TaskEscrow.State.Refunded, "refunded");
+        require(token.balanceOf(fallbackAddr) == 100 && escrow.totalReserved() == 0, "recovered to fallback");
+
+        vm.expectRevert(TaskEscrow.InvalidState.selector);
+        escrow.refundTo(id, fallbackAddr);
+    }
+
+    function test_F01_solverBountyEscrowInheritsRefundTo() public {
+        vm.warp(1000);
+        BlockableToken token = new BlockableToken();
+        JournalVerifier verifier = new JournalVerifier();
+        SolverBountyEscrow escrow = new SolverBountyEscrow(address(token), address(verifier), bytes32(uint256(1)));
+        address fallbackAddr = address(0xCAFE);
+        token.mint(address(this), 100);
+        token.approve(address(escrow), 100);
+        bytes32 id = escrow.offer(bytes32(uint256(1)), VENDOR, POLICY, 1, 100, 1200, 2000);
+        vm.prank(VENDOR);
+        escrow.accept(id);
+        vm.warp(2001);
+
+        token.setBlocked(address(this), true);
+        escrow.refundTo(id, fallbackAddr);
+        require(token.balanceOf(fallbackAddr) == 100 && escrow.totalReserved() == 0, "solver bounty recovered");
+    }
+
     function test_F01_invoiceEscrowCloseRevertsAtomicallyForBlockedCustomerAndRecoversWhenUnblocked() public {
         vm.warp(1000);
         BlockableToken token = new BlockableToken();
@@ -103,8 +158,7 @@ contract OlympixReviewTest {
         InvoiceEscrow escrow = new InvoiceEscrow(address(token), address(verifier), bytes32(uint256(1)));
         token.mint(address(this), 3000);
         token.approve(address(escrow), 3000);
-        bytes32 id =
-            escrow.offer(InvoiceEscrow.Terms(POLICY, 1, PO, VENDOR, 3000, address(0), 0, 0, 1200, 5000));
+        bytes32 id = escrow.offer(InvoiceEscrow.Terms(POLICY, 1, PO, VENDOR, 3000, address(0), 0, 0, 1200, 5000));
         vm.prank(VENDOR);
         escrow.accept(id);
         vm.warp(5001);
@@ -118,6 +172,62 @@ contract OlympixReviewTest {
         token.setBlocked(address(this), false);
         escrow.close(id);
         require(token.balanceOf(address(this)) == 3000 && escrow.totalReserved() == 0, "close after unblock");
+    }
+
+    function test_F01_blockedCustomerRecoversOrderViaCloseTo() public {
+        vm.warp(1000);
+        BlockableToken token = new BlockableToken();
+        JournalVerifier verifier = new JournalVerifier();
+        InvoiceEscrow escrow = new InvoiceEscrow(address(token), address(verifier), bytes32(uint256(1)));
+        address fallbackAddr = address(0xCAFE);
+        token.mint(address(this), 3000);
+        token.approve(address(escrow), 3000);
+        bytes32 id = escrow.offer(InvoiceEscrow.Terms(POLICY, 1, PO, VENDOR, 3000, address(0), 0, 0, 1200, 5000));
+        vm.prank(VENDOR);
+        escrow.accept(id);
+
+        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        escrow.closeTo(id, fallbackAddr);
+
+        vm.warp(5001);
+        token.setBlocked(address(this), true);
+
+        vm.prank(VENDOR);
+        vm.expectRevert(InvoiceEscrow.Unauthorized.selector);
+        escrow.closeTo(id, fallbackAddr);
+
+        vm.expectRevert(InvoiceEscrow.InvalidTerms.selector);
+        escrow.closeTo(id, address(0));
+        vm.expectRevert(InvoiceEscrow.InvalidTerms.selector);
+        escrow.closeTo(id, address(escrow));
+
+        escrow.closeTo(id, fallbackAddr);
+        require(escrow.order(id).state == InvoiceEscrow.State.Closed, "closed");
+        require(token.balanceOf(fallbackAddr) == 3000 && escrow.totalReserved() == 0, "recovered to fallback");
+
+        vm.expectRevert(InvoiceEscrow.InvalidState.selector);
+        escrow.closeTo(id, fallbackAddr);
+    }
+
+    function test_F01_fullySpentInvoiceOrderClosesEvenWhenCustomerBlocked() public {
+        vm.warp(1000);
+        BlockableToken token = new BlockableToken();
+        JournalVerifier verifier = new JournalVerifier();
+        InvoiceEscrow escrow = new InvoiceEscrow(address(token), address(verifier), bytes32(uint256(1)));
+        token.mint(address(this), 3000);
+        token.approve(address(escrow), 3000);
+        bytes32 id = escrow.offer(InvoiceEscrow.Terms(POLICY, 1, PO, VENDOR, 3000, address(0), 0, 0, 1200, 5000));
+        vm.prank(VENDOR);
+        escrow.accept(id);
+        escrow.approveInvoice(id, keccak256("full"), 3000, keccak256("doc"));
+        vm.prank(VENDOR);
+        escrow.settleApproved(id, keccak256("full"), 3000, keccak256("doc"));
+        vm.warp(5001);
+
+        token.setBlocked(address(this), true);
+        vm.prank(VENDOR);
+        escrow.close(id);
+        require(escrow.order(id).state == InvoiceEscrow.State.Closed, "closed with zero refund");
     }
 
     // ------------------------------------------------------------------ F-02 (fixed): renounce cannot strand funds
@@ -222,8 +332,7 @@ contract OlympixReviewTest {
         InvoiceEscrow escrow = new InvoiceEscrow(address(token), address(verifier), bytes32(uint256(1)));
         token.mint(address(this), 3000);
         token.approve(address(escrow), 3000);
-        bytes32 id =
-            escrow.offer(InvoiceEscrow.Terms(POLICY, 1, PO, VENDOR, 3000, address(0), 0, 0, 1200, 5000));
+        bytes32 id = escrow.offer(InvoiceEscrow.Terms(POLICY, 1, PO, VENDOR, 3000, address(0), 0, 0, 1200, 5000));
         vm.prank(VENDOR);
         escrow.accept(id);
 
@@ -272,8 +381,7 @@ contract OlympixReviewTest {
         InvoiceEscrow escrow = new InvoiceEscrow(address(token), address(verifier), bytes32(uint256(1)));
         token.mint(address(this), 3000);
         token.approve(address(escrow), 3000);
-        bytes32 id =
-            escrow.offer(InvoiceEscrow.Terms(POLICY, 1, PO, VENDOR, 3000, address(0), 0, 0, 1200, 5000));
+        bytes32 id = escrow.offer(InvoiceEscrow.Terms(POLICY, 1, PO, VENDOR, 3000, address(0), 0, 0, 1200, 5000));
         vm.prank(VENDOR);
         escrow.accept(id);
 
